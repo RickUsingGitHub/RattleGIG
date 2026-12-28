@@ -1,0 +1,1114 @@
+// SOLARIS RIFT — From-Scratch 3D Raymarched Canyon Flight-Shooter (RattleGIG)
+// Compiled: rattle.exe mir -> ygg-rattle-wasm -> Binaryen wasm-opt -O3.
+// Zero external libraries, zero assets. Uses `contracts.rt` for contract-annotated helpers.
+#![dialect(Rust)]
+#![allow(dead_code)]
+
+mod font;
+mod contracts;
+use font::FONT_5X7;
+use contracts::{i_min, i_max, clamp_quality, rgba};
+use core::cell::UnsafeCell;
+
+const FB_W: usize = 480;
+const FB_H: usize = 270;
+const FB_PIXELS: usize = FB_W * FB_H;
+const MAX_SOUNDS: usize = 16;
+
+const MAX_GATES: usize = 12;
+const MAX_DRONES: usize = 16;
+const MAX_BOLTS: usize = 24;
+const MAX_EBOLTS: usize = 24;
+const MAX_EXP: usize = 12;
+
+const DRONE_SCOUT: u8 = 0;
+const DRONE_PRISM: u8 = 1;
+const DRONE_TITAN: u8 = 2;
+
+const SFX_LASER: i32 = 1;
+const SFX_GATE: i32 = 2;
+const SFX_BOOM: i32 = 3;
+const SFX_HIT: i32 = 4;
+const SFX_BOOST: i32 = 5;
+const SFX_BOSS: i32 = 6;
+const SFX_QUAL: i32 = 7;
+
+const SEA_Y: f32 = -2.35;
+const PI_F: f32 = 3.14159265;
+const TAU_F: f32 = 6.28318531;
+
+const BAYER4: [f32; 16] = [
+     0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
+    12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
+     3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
+    15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0,
+];
+
+struct SyncCell<T>(UnsafeCell<T>);
+unsafe impl<T> Sync for SyncCell<T> {}
+
+struct Game {
+    sounds: [i32; MAX_SOUNDS * 4],
+    sound_count: usize,
+    rng_state: u32,
+    tick_count: u32,
+    frame_count: u32,
+    quality: i32,
+    paused: i32,
+    game_over: i32,
+    score: i32,
+    combo: i32,
+    combo_timer: i32,
+    sector: i32,
+    next_boss_dist: i32,
+    hull: i32,
+    max_hull: i32,
+    overdrive: f32,
+    boosting: i32,
+    fire_cd: i32,
+    fire_side: i32,
+    hit_flash: i32,
+    gate_flash: i32,
+    shake: f32,
+    mouse_down_l: i32,
+    mouse_down_r: i32,
+    mouse_active: i32,
+    mouse_tx: f32,
+    mouse_ty: f32,
+    last_sim_hash: u32,
+    last_fb_hash: u32,
+
+    p_x: f32, p_y: f32, p_z: f32,
+    p_vx: f32, p_vy: f32, p_spd: f32,
+    p_roll: f32, p_pitch: f32,
+    cam_x: f32, cam_y: f32, cam_z: f32,
+
+    gt_alive: [u8; MAX_GATES],
+    gt_x: [f32; MAX_GATES], gt_y: [f32; MAX_GATES], gt_z: [f32; MAX_GATES],
+    gt_r: [f32; MAX_GATES], gt_rot: [f32; MAX_GATES],
+    next_gate_z: f32,
+
+    dr_alive: [u8; MAX_DRONES], dr_kind: [u8; MAX_DRONES],
+    dr_x: [f32; MAX_DRONES], dr_y: [f32; MAX_DRONES], dr_z: [f32; MAX_DRONES],
+    dr_phase: [f32; MAX_DRONES],
+    dr_hp: [i32; MAX_DRONES], dr_max_hp: [i32; MAX_DRONES],
+    dr_cd: [i32; MAX_DRONES], dr_flash: [i32; MAX_DRONES],
+    next_drone_z: f32,
+    boss_active_idx: i32,
+
+    bl_alive: [u8; MAX_BOLTS],
+    bl_x: [f32; MAX_BOLTS], bl_y: [f32; MAX_BOLTS], bl_z: [f32; MAX_BOLTS],
+    bl_vx: [f32; MAX_BOLTS], bl_vy: [f32; MAX_BOLTS], bl_vz: [f32; MAX_BOLTS],
+    bl_life: [i32; MAX_BOLTS],
+
+    eb_alive: [u8; MAX_EBOLTS],
+    eb_x: [f32; MAX_EBOLTS], eb_y: [f32; MAX_EBOLTS], eb_z: [f32; MAX_EBOLTS],
+    eb_vx: [f32; MAX_EBOLTS], eb_vy: [f32; MAX_EBOLTS], eb_vz: [f32; MAX_EBOLTS],
+    eb_life: [i32; MAX_EBOLTS],
+
+    ex_alive: [u8; MAX_EXP], ex_kind: [u8; MAX_EXP],
+    ex_x: [f32; MAX_EXP], ex_y: [f32; MAX_EXP], ex_z: [f32; MAX_EXP],
+    ex_r: [f32; MAX_EXP], ex_life: [i32; MAX_EXP], ex_max_life: [i32; MAX_EXP],
+
+    vis_gt: [usize; MAX_GATES], vis_gt_n: usize,
+    vis_dr: [usize; MAX_DRONES], vis_dr_n: usize,
+    vis_bl: [usize; MAX_BOLTS], vis_bl_n: usize,
+    vis_eb: [usize; MAX_EBOLTS], vis_eb_n: usize,
+    vis_ex: [usize; MAX_EXP], vis_ex_n: usize,
+
+    c_fwd_x: f32, c_fwd_y: f32, c_fwd_z: f32,
+    c_rt_x: f32, c_rt_y: f32, c_rt_z: f32,
+    c_up_x: f32, c_up_y: f32, c_up_z: f32,
+    s_cr: f32, s_sr: f32, s_cp: f32, s_sp: f32,
+    g_time: f32, g_fov_scale: f32,
+    g_cam_x: f32, g_cam_y: f32, g_cam_z: f32,
+    g_sun_x: f32, g_sun_y: f32, g_sun_z: f32,
+}
+
+impl Game {
+    const fn new() -> Self {
+        Self {
+            sounds: [0; MAX_SOUNDS * 4], sound_count: 0,
+            rng_state: 0x501A415F, tick_count: 0, frame_count: 0,
+            quality: 2, paused: 0, game_over: 0, score: 0, combo: 1, combo_timer: 0,
+            sector: 1, next_boss_dist: 1500, hull: 100, max_hull: 100,
+            overdrive: 60.0, boosting: 0, fire_cd: 0, fire_side: 0,
+            hit_flash: 0, gate_flash: 0, shake: 0.0,
+            mouse_down_l: 0, mouse_down_r: 0, mouse_active: 0, mouse_tx: 0.0, mouse_ty: 0.0,
+            last_sim_hash: 0, last_fb_hash: 0,
+            p_x: 0.0, p_y: -0.2, p_z: 0.0, p_vx: 0.0, p_vy: 0.0, p_spd: 0.46,
+            p_roll: 0.0, p_pitch: 0.0, cam_x: 0.0, cam_y: 0.75, cam_z: -3.25,
+            gt_alive: [0; MAX_GATES], gt_x: [0.0; MAX_GATES], gt_y: [0.0; MAX_GATES], gt_z: [0.0; MAX_GATES],
+            gt_r: [0.0; MAX_GATES], gt_rot: [0.0; MAX_GATES], next_gate_z: 18.0,
+            dr_alive: [0; MAX_DRONES], dr_kind: [0; MAX_DRONES],
+            dr_x: [0.0; MAX_DRONES], dr_y: [0.0; MAX_DRONES], dr_z: [0.0; MAX_DRONES],
+            dr_phase: [0.0; MAX_DRONES], dr_hp: [0; MAX_DRONES], dr_max_hp: [0; MAX_DRONES],
+            dr_cd: [0; MAX_DRONES], dr_flash: [0; MAX_DRONES], next_drone_z: 24.0, boss_active_idx: -1,
+            bl_alive: [0; MAX_BOLTS], bl_x: [0.0; MAX_BOLTS], bl_y: [0.0; MAX_BOLTS], bl_z: [0.0; MAX_BOLTS],
+            bl_vx: [0.0; MAX_BOLTS], bl_vy: [0.0; MAX_BOLTS], bl_vz: [0.0; MAX_BOLTS], bl_life: [0; MAX_BOLTS],
+            eb_alive: [0; MAX_EBOLTS], eb_x: [0.0; MAX_EBOLTS], eb_y: [0.0; MAX_EBOLTS], eb_z: [0.0; MAX_EBOLTS],
+            eb_vx: [0.0; MAX_EBOLTS], eb_vy: [0.0; MAX_EBOLTS], eb_vz: [0.0; MAX_EBOLTS], eb_life: [0; MAX_EBOLTS],
+            ex_alive: [0; MAX_EXP], ex_kind: [0; MAX_EXP], ex_x: [0.0; MAX_EXP], ex_y: [0.0; MAX_EXP], ex_z: [0.0; MAX_EXP],
+            ex_r: [0.0; MAX_EXP], ex_life: [0; MAX_EXP], ex_max_life: [0; MAX_EXP],
+            vis_gt: [0; MAX_GATES], vis_gt_n: 0, vis_dr: [0; MAX_DRONES], vis_dr_n: 0,
+            vis_bl: [0; MAX_BOLTS], vis_bl_n: 0, vis_eb: [0; MAX_EBOLTS], vis_eb_n: 0,
+            vis_ex: [0; MAX_EXP], vis_ex_n: 0,
+            c_fwd_x: 0.0, c_fwd_y: 0.0, c_fwd_z: 1.0, c_rt_x: 1.0, c_rt_y: 0.0, c_rt_z: 0.0,
+            c_up_x: 0.0, c_up_y: 1.0, c_up_z: 0.0, s_cr: 1.0, s_sr: 0.0, s_cp: 1.0, s_sp: 0.0,
+            g_time: 0.0, g_fov_scale: 0.94, g_cam_x: 0.0, g_cam_y: 0.75, g_cam_z: -3.25,
+            g_sun_x: 0.14, g_sun_y: 0.20, g_sun_z: 0.969,
+        }
+    }
+}
+
+static STATE: SyncCell<Game> = SyncCell(UnsafeCell::new(Game::new()));
+// Separate all-zero framebuffer static so it lands in WASM BSS (zero .data bloat!)
+static FB_BUF: SyncCell<[u32; FB_PIXELS]> = SyncCell(UnsafeCell::new([0; FB_PIXELS]));
+
+#[inline(always)] fn game() -> &'static mut Game { unsafe { &mut *STATE.0.get() } }
+#[inline(always)] fn fb() -> &'static mut [u32; FB_PIXELS] { unsafe { &mut *FB_BUF.0.get() } }
+
+// ── Pure Deterministic IEEE-754 Math (bit-exact with CGIG) ──────────────────
+#[inline(always)] fn f_abs(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+#[inline(always)] fn f_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+#[inline(always)] fn f_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+#[inline(always)] fn f_clamp(x: f32, lo: f32, hi: f32) -> f32 { f_min(f_max(x, lo), hi) }
+
+#[inline(always)]
+fn f_sqrt(x: f32) -> f32 {
+    if x <= 0.0 { 0.0 } else { x.sqrt() }
+}
+
+#[inline(always)]
+fn f_sin(mut x: f32) -> f32 {
+    let k = (x * (1.0 / TAU_F) + if x >= 0.0 { 0.5 } else { -0.5 }) as i32 as f32;
+    x -= k * TAU_F;
+    if x > PI_F { x -= TAU_F; }
+    if x < -PI_F { x += TAU_F; }
+    if x > 1.5707963 { x = PI_F - x; } else if x < -1.5707963 { x = -PI_F - x; }
+    let x2 = x * x;
+    x * (1.0 + x2 * (-0.16666667 + x2 * (0.008333333 - x2 * 0.0001984127)))
+}
+#[inline(always)] fn f_cos(x: f32) -> f32 { f_sin(x + 1.5707963) }
+#[inline(always)] fn f_pow4(x: f32) -> f32 { let a = x * x; a * a }
+#[inline(always)] fn f_pow16(x: f32) -> f32 { let mut a = x * x; a = a * a; a = a * a; a * a }
+#[inline(always)] fn f_floor(x: f32) -> f32 { let i = x as i32; (if x < i as f32 { i - 1 } else { i }) as f32 }
+#[inline(always)] fn f_mod(x: f32, m: f32) -> f32 { x - f_floor(x / m) * m }
+#[inline(always)] fn f_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = f_clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+#[inline(always)] fn fnv_u32(mut h: u32, v: u32) -> u32 {
+    h ^= v & 0xFF; h = h.wrapping_mul(0x01000193);
+    h ^= (v >> 8) & 0xFF; h = h.wrapping_mul(0x01000193);
+    h ^= (v >> 16) & 0xFF; h = h.wrapping_mul(0x01000193);
+    h ^= (v >> 24) & 0xFF; h = h.wrapping_mul(0x01000193);
+    h
+}
+
+#[inline(always)] fn canyon_cx(z: f32) -> f32 { f_sin(z * 0.042) * 2.9 + f_sin(z * 0.105 + 1.1) * 1.15 }
+#[inline(always)] fn canyon_hw(z: f32) -> f32 { 4.9 + f_sin(z * 0.081 + 0.6) * 0.95 }
+
+#[inline(always)]
+fn map_canyon(x: f32, y: f32, z: f32) -> (f32, i32) {
+    let cx = canyon_cx(z);
+    let hw = canyon_hw(z);
+    let lx = x - cx;
+    let ax = f_abs(lx);
+    let wall_rip = f_sin(z * 0.28 + y * 0.72) * 0.36 + f_sin(z * 0.65 - y * 0.40) * 0.14;
+    let terrace = f_sin(y * 1.55 + z * 0.08) * 0.20;
+    let mut d = hw - ax + wall_rip + terrace + (y - 0.6) * 0.14;
+    let mut mat = 1;
+
+    let az = f_mod(z + 14.0, 28.0) - 14.0;
+    let arch_r = hw + 0.55;
+    let ad = f_sqrt(lx * lx + (y - 1.0) * (y - 1.0)) - arch_r;
+    let d_arch = f_max(f_abs(ad) - 0.48, f_abs(az) - 0.68);
+    if y > -1.4 && d_arch < d { d = d_arch; mat = 2; }
+
+    let pz_cell = f_floor((z + 12.0) / 24.0);
+    let pz = f_mod(z + 12.0, 24.0) - 12.0;
+    let side = if f_mod(pz_cell, 2.0) < 1.0 { -1.0 } else { 1.0 };
+    let px = lx - side * (hw * 0.66);
+    let p_rad = 0.48 + f_max(0.0, (0.4 - y) * 0.10);
+    let d_pylon = f_max(f_sqrt(px * px + pz * pz) - p_rad, y - 3.4);
+    if d_pylon < d { d = d_pylon; mat = 3; }
+    (d, mat)
+}
+
+#[inline(always)] fn map_canyon_d(x: f32, y: f32, z: f32) -> f32 { map_canyon(x, y, z).0 }
+
+impl Game {
+    #[inline(always)] fn xorshift32(&mut self) -> u32 {
+        let mut x = self.rng_state;
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        self.rng_state = x; x
+    }
+    #[inline(always)] fn rand_f32(&mut self) -> f32 { (self.xorshift32() & 0x00FFFFFF) as f32 * (1.0 / 16777216.0) }
+    #[inline(always)] fn push_sound(&mut self, kind: i32, pitch: i32, vol: i32, pan: i32) {
+        if self.sound_count >= MAX_SOUNDS { return; }
+        let b = self.sound_count * 4;
+        self.sounds[b] = kind; self.sounds[b + 1] = pitch; self.sounds[b + 2] = vol; self.sounds[b + 3] = pan;
+        self.sound_count += 1;
+    }
+
+    fn map_ship(&self, wx: f32, wy: f32, wz: f32) -> f32 {
+        let dx = wx - self.p_x; let dy = wy - self.p_y; let dz = wz - self.p_z;
+        if dx * dx + dy * dy + dz * dz > 4.20 { return 10.0; }
+        let rx = dx * self.s_cr + dy * self.s_sr;
+        let ry = -dx * self.s_sr + dy * self.s_cr;
+        let lx = rx;
+        let ly = ry * self.s_cp - dz * self.s_sp;
+        let lz = ry * self.s_sp + dz * self.s_cp;
+        let f_rad = f_clamp(0.26 - lz * 0.14, 0.05, 0.36);
+        let ax = f_abs(lx); let ay = f_abs(ly);
+        let d_body = f_max(f_max(ax - f_rad, ay - f_rad * 0.52), f_abs(lz) - 0.92);
+        let wing_z = lz + ax * 0.62 + 0.22;
+        let d_wing = f_max(f_max(ax - 1.35, ay - 0.09), f_abs(wing_z) - 0.38);
+        let d_fin = f_max(f_max(f_abs(ax - 0.36) - 0.045, f_abs(ly - 0.22) - 0.22), f_abs(lz + 0.58) - 0.26);
+        f_min(f_min(d_body, d_wing), d_fin)
+    }
+
+    fn spawn_explosion(&mut self, x: f32, y: f32, z: f32, r: f32, kind: u8) {
+        for i in 0..MAX_EXP {
+            if self.ex_alive[i] == 0 {
+                self.ex_alive[i] = 1;
+                self.ex_x[i] = x; self.ex_y[i] = y; self.ex_z[i] = z;
+                self.ex_r[i] = r; self.ex_kind[i] = kind;
+                self.ex_life[i] = if kind != 0 { 18 } else { 28 };
+                self.ex_max_life[i] = self.ex_life[i];
+                return;
+            }
+        }
+    }
+
+    fn spawn_gate_at(&mut self, z: f32) {
+        for i in 0..MAX_GATES {
+            if self.gt_alive[i] == 0 {
+                let cx = canyon_cx(z); let hw = canyon_hw(z);
+                self.gt_alive[i] = 1;
+                self.gt_x[i] = cx + (self.rand_f32() * 2.0 - 1.0) * (hw * 0.38);
+                self.gt_y[i] = -0.55 + (self.rand_f32() * 2.0 - 1.0) * 1.15;
+                self.gt_z[i] = z; self.gt_r[i] = 1.65;
+                self.gt_rot[i] = self.rand_f32() * TAU_F;
+                return;
+            }
+        }
+    }
+
+    fn spawn_drone_at(&mut self, z: f32, kind: u8) {
+        for i in 0..MAX_DRONES {
+            if self.dr_alive[i] == 0 {
+                let cx = canyon_cx(z); let hw = canyon_hw(z);
+                self.dr_alive[i] = 1; self.dr_kind[i] = kind;
+                self.dr_x[i] = cx + if kind == DRONE_TITAN { 0.0 } else { (self.rand_f32() * 2.0 - 1.0) * (hw * 0.42) };
+                self.dr_y[i] = if kind == DRONE_TITAN { 0.25 } else { -0.3 + (self.rand_f32() * 2.0 - 1.0) * 1.25 };
+                self.dr_z[i] = z; self.dr_phase[i] = self.rand_f32() * TAU_F;
+                self.dr_max_hp[i] = if kind == DRONE_TITAN { 22 + self.sector * 6 } else if kind == DRONE_PRISM { 3 } else { 1 };
+                self.dr_hp[i] = self.dr_max_hp[i];
+                self.dr_cd[i] = 45 + (self.rand_f32() * 55.0) as i32;
+                self.dr_flash[i] = 0;
+                if kind == DRONE_TITAN { self.boss_active_idx = i as i32; self.push_sound(SFX_BOSS, 120, 85, 0); }
+                return;
+            }
+        }
+    }
+
+    fn sim_step_once(&mut self, input_mask: u32) {
+        self.tick_count = self.tick_count.wrapping_add(1);
+        if self.game_over != 0 { return; }
+
+        let mut in_x = 0.0f32; let mut in_y = 0.0f32;
+        if (input_mask & 1) != 0 { in_x -= 1.0; }
+        if (input_mask & 2) != 0 { in_x += 1.0; }
+        if (input_mask & 4) != 0 { in_y += 1.0; }
+        if (input_mask & 8) != 0 { in_y -= 1.0; }
+        if self.mouse_active != 0 {
+            in_x = f_clamp((self.mouse_tx - self.p_x) * 0.85, -1.0, 1.0);
+            in_y = f_clamp((self.mouse_ty - self.p_y) * 0.85, -1.0, 1.0);
+        }
+        let want_fire = (input_mask & 16) != 0 || self.mouse_down_l != 0;
+        let want_boost = (input_mask & 32) != 0 || self.mouse_down_r != 0;
+
+        if want_boost && self.overdrive > if self.boosting != 0 { 0.5 } else { 18.0 } {
+            if self.boosting == 0 { self.push_sound(SFX_BOOST, 220, 60, 0); }
+            self.boosting = 1;
+            self.overdrive = f_max(0.0, self.overdrive - 0.55);
+        } else {
+            self.boosting = 0;
+            self.overdrive = f_min(100.0, self.overdrive + 0.08);
+        }
+
+        let target_spd = (0.46 + f_min(0.32, self.p_z * 0.00009)) * if self.boosting != 0 { 1.65 } else { 1.0 };
+        self.p_spd += (target_spd - self.p_spd) * 0.12;
+        let cx_now = canyon_cx(self.p_z);
+        let cx_ahead = canyon_cx(self.p_z + 2.5);
+        let curve_drift = (cx_ahead - cx_now) * 0.15;
+
+        self.p_vx = self.p_vx * 0.80 + (in_x * 0.18 + curve_drift) * 0.20;
+        self.p_vy = self.p_vy * 0.80 + (in_y * 0.14) * 0.20;
+        self.p_x += self.p_vx; self.p_y += self.p_vy; self.p_z += self.p_spd;
+
+        let hw = canyon_hw(self.p_z) - 1.15;
+        let cx = canyon_cx(self.p_z);
+        if self.p_x < cx - hw { self.p_x = cx - hw; self.p_vx = 0.0; }
+        if self.p_x > cx + hw { self.p_x = cx + hw; self.p_vx = 0.0; }
+        if self.p_y < SEA_Y + 0.85 { self.p_y = SEA_Y + 0.85; self.p_vy = 0.0; }
+        if self.p_y > 2.45 { self.p_y = 2.45; self.p_vy = 0.0; }
+
+        self.p_roll += (-self.p_vx * 3.1 - self.p_roll) * 0.18;
+        self.p_pitch += (self.p_vy * 2.1 - self.p_pitch) * 0.18;
+        self.cam_x += (self.p_x * 0.72 + cx * 0.28 - self.cam_x) * 0.14;
+        self.cam_y += (self.p_y * 0.75 + 0.95 - self.cam_y) * 0.14;
+        self.cam_z = self.p_z - if self.boosting != 0 { 3.55 } else { 3.25 };
+
+        if self.hit_flash > 0 { self.hit_flash -= 1; }
+        if self.gate_flash > 0 { self.gate_flash -= 1; }
+        if self.shake > 0.0 { self.shake = f_max(0.0, self.shake - 0.06); }
+        if self.combo_timer > 0 { self.combo_timer -= 1; if self.combo_timer == 0 { self.combo = 1; } }
+
+        let dist_m = (self.p_z * 2.5) as i32;
+        self.sector = 1 + dist_m / 600;
+        if self.tick_count % 6 == 0 { self.score += self.combo; }
+
+        if self.fire_cd > 0 { self.fire_cd -= 1; }
+        if want_fire && self.fire_cd == 0 {
+            self.fire_cd = if self.boosting != 0 { 5 } else { 7 };
+            self.fire_side = if self.fire_side == 0 { 1 } else { 0 };
+            for i in 0..MAX_BOLTS {
+                if self.bl_alive[i] == 0 {
+                    self.bl_alive[i] = 1;
+                    let side_off = if self.fire_side != 0 { 0.55 } else { -0.55 };
+                    self.bl_x[i] = self.p_x + side_off * f_cos(self.p_roll);
+                    self.bl_y[i] = self.p_y + side_off * f_sin(self.p_roll);
+                    self.bl_z[i] = self.p_z + 0.85;
+                    self.bl_vx[i] = (cx_ahead - cx_now) * 0.14 + self.p_vx * 0.22;
+                    self.bl_vy[i] = self.p_vy * 0.22;
+                    self.bl_vz[i] = self.p_spd + 1.85;
+                    self.bl_life[i] = 48;
+                    self.push_sound(SFX_LASER, if self.fire_side != 0 { 760 } else { 710 }, 22, if self.fire_side != 0 { 35 } else { -35 });
+                    break;
+                }
+            }
+        }
+
+        while self.next_gate_z < self.p_z + 95.0 {
+            self.spawn_gate_at(self.next_gate_z);
+            self.next_gate_z += 23.0 + self.rand_f32() * 9.0;
+        }
+        while self.next_drone_z < self.p_z + 88.0 {
+            if self.boss_active_idx < 0 && dist_m >= self.next_boss_dist {
+                self.spawn_drone_at(self.p_z + 52.0, DRONE_TITAN);
+                self.next_boss_dist += 1500;
+            } else {
+                let k = if self.rand_f32() < 0.36 { DRONE_PRISM } else { DRONE_SCOUT };
+                self.spawn_drone_at(self.next_drone_z, k);
+            }
+            self.next_drone_z += f_max(11.0, 19.0 - self.sector as f32 * 0.7) + self.rand_f32() * 8.0;
+        }
+
+        for i in 0..MAX_GATES {
+            if self.gt_alive[i] == 0 { continue; }
+            self.gt_rot[i] += 0.045;
+            if self.gt_z[i] < self.cam_z - 2.0 { self.gt_alive[i] = 0; continue; }
+            if f_abs(self.gt_z[i] - self.p_z) < 0.9 {
+                let dx = self.gt_x[i] - self.p_x; let dy = self.gt_y[i] - self.p_y;
+                if dx * dx + dy * dy < self.gt_r[i] * self.gt_r[i] {
+                    self.gt_alive[i] = 0;
+                    self.combo = i_min(8, self.combo + 1);
+                    self.combo_timer = 320;
+                    self.score += 150 * self.combo;
+                    self.overdrive = f_min(100.0, self.overdrive + 25.0);
+                    self.gate_flash = 14;
+                    self.spawn_explosion(self.p_x, self.p_y, self.p_z + 1.2, 2.2, 1);
+                    self.push_sound(SFX_GATE, 460 + self.combo * 75, 55, 0);
+                }
+            }
+        }
+
+        for i in 0..MAX_DRONES {
+            if self.dr_alive[i] == 0 { continue; }
+            if self.dr_flash[i] > 0 { self.dr_flash[i] -= 1; }
+            self.dr_phase[i] += 0.04;
+            if self.dr_kind[i] == DRONE_TITAN {
+                let tz = self.p_z + 24.0;
+                self.dr_z[i] += (tz - self.dr_z[i]) * 0.14;
+                let tcx = canyon_cx(self.dr_z[i]);
+                self.dr_x[i] = tcx + f_sin(self.dr_phase[i] * 0.85) * 2.4;
+                self.dr_y[i] = 0.25 + f_cos(self.dr_phase[i] * 1.15) * 1.1;
+            } else {
+                self.dr_x[i] += f_sin(self.dr_phase[i]) * 0.045;
+                self.dr_y[i] += f_cos(self.dr_phase[i] * 1.3) * 0.025;
+                if self.dr_z[i] < self.cam_z - 2.0 { self.dr_alive[i] = 0; continue; }
+            }
+            if self.dr_kind[i] != DRONE_SCOUT && self.dr_z[i] > self.p_z + 8.0 && self.dr_z[i] < self.p_z + 52.0 {
+                self.dr_cd[i] -= 1;
+                if self.dr_cd[i] <= 0 {
+                    self.dr_cd[i] = if self.dr_kind[i] == DRONE_TITAN { 34 } else { 85 };
+                    for k in 0..MAX_EBOLTS {
+                        if self.eb_alive[k] == 0 {
+                            let dx = self.p_x - self.dr_x[i]; let dy = self.p_y - self.dr_y[i]; let dz = (self.p_z + 2.0) - self.dr_z[i];
+                            let len = f_max(0.1, f_sqrt(dx * dx + dy * dy + dz * dz));
+                            let s = if self.dr_kind[i] == DRONE_TITAN { 0.58 } else { 0.42 };
+                            self.eb_alive[k] = 1;
+                            self.eb_x[k] = self.dr_x[i]; self.eb_y[k] = self.dr_y[i]; self.eb_z[k] = self.dr_z[i] - 0.8;
+                            self.eb_vx[k] = (dx / len) * s; self.eb_vy[k] = (dy / len) * s; self.eb_vz[k] = (dz / len) * s;
+                            self.eb_life[k] = 110;
+                            break;
+                        }
+                    }
+                }
+            }
+            let cr = if self.dr_kind[i] == DRONE_TITAN { 2.1 } else { 1.05 };
+            let dx = self.dr_x[i] - self.p_x; let dy = self.dr_y[i] - self.p_y; let dz = self.dr_z[i] - self.p_z;
+            if dx * dx + dy * dy + dz * dz < cr * cr {
+                if self.boosting != 0 {
+                    self.dr_hp[i] -= 10; self.dr_flash[i] = 6;
+                    if self.dr_hp[i] <= 0 {
+                        if self.dr_kind[i] == DRONE_TITAN { self.boss_active_idx = -1; self.score += 1500 * self.combo; }
+                        else { self.score += 120 * self.combo; }
+                        self.dr_alive[i] = 0;
+                        self.spawn_explosion(self.dr_x[i], self.dr_y[i], self.dr_z[i], 3.2, 0);
+                        self.push_sound(SFX_BOOM, 110, 75, 0); self.shake = 0.55;
+                    }
+                } else {
+                    self.hull = i_max(0, self.hull - if self.dr_kind[i] == DRONE_TITAN { 35 } else { 22 });
+                    self.hit_flash = 16; self.shake = 0.8; self.combo = 1;
+                    if self.dr_kind[i] != DRONE_TITAN { self.dr_alive[i] = 0; }
+                    self.spawn_explosion(self.p_x, self.p_y, self.p_z + 0.5, 2.4, 0);
+                    self.push_sound(SFX_HIT, 130, 80, 0);
+                    if self.hull <= 0 { self.game_over = 1; }
+                }
+            }
+        }
+
+        for i in 0..MAX_BOLTS {
+            if self.bl_alive[i] == 0 { continue; }
+            self.bl_x[i] += self.bl_vx[i]; self.bl_y[i] += self.bl_vy[i]; self.bl_z[i] += self.bl_vz[i];
+            self.bl_life[i] -= 1;
+            if self.bl_life[i] <= 0 || self.bl_z[i] > self.p_z + 75.0 { self.bl_alive[i] = 0; continue; }
+            for j in 0..MAX_DRONES {
+                if self.dr_alive[j] == 0 { continue; }
+                let hr = if self.dr_kind[j] == DRONE_TITAN { 2.25 } else { 1.15 };
+                let dx = self.bl_x[i] - self.dr_x[j]; let dy = self.bl_y[i] - self.dr_y[j]; let dz = self.bl_z[i] - self.dr_z[j];
+                if dx * dx + dy * dy + dz * dz < hr * hr {
+                    self.bl_alive[i] = 0; self.dr_hp[j] -= 1; self.dr_flash[j] = 5;
+                    if self.dr_hp[j] <= 0 {
+                        let is_boss = self.dr_kind[j] == DRONE_TITAN;
+                        if is_boss { self.boss_active_idx = -1; self.score += 1500 * self.combo; self.hull = i_min(self.max_hull, self.hull + 25); }
+                        else { self.score += (if self.dr_kind[j] == DRONE_PRISM { 220 } else { 120 }) * self.combo; }
+                        self.overdrive = f_min(100.0, self.overdrive + if is_boss { 50.0 } else { 10.0 });
+                        self.dr_alive[j] = 0;
+                        self.spawn_explosion(self.dr_x[j], self.dr_y[j], self.dr_z[j], if is_boss { 5.2 } else { 2.8 }, 0);
+                        self.push_sound(SFX_BOOM, if is_boss { 85 } else { 155 }, if is_boss { 90 } else { 60 }, 0);
+                        self.shake = f_max(self.shake, if is_boss { 0.9 } else { 0.35 });
+                    } else { self.spawn_explosion(self.bl_x[i], self.bl_y[i], self.bl_z[i], 1.1, 1); }
+                    break;
+                }
+            }
+        }
+
+        for i in 0..MAX_EBOLTS {
+            if self.eb_alive[i] == 0 { continue; }
+            self.eb_x[i] += self.eb_vx[i]; self.eb_y[i] += self.eb_vy[i]; self.eb_z[i] += self.eb_vz[i];
+            self.eb_life[i] -= 1;
+            if self.eb_life[i] <= 0 || self.eb_z[i] < self.cam_z - 2.0 { self.eb_alive[i] = 0; continue; }
+            let dx = self.eb_x[i] - self.p_x; let dy = self.eb_y[i] - self.p_y; let dz = self.eb_z[i] - self.p_z;
+            if dx * dx + dy * dy + dz * dz < 0.85 * 0.85 {
+                self.eb_alive[i] = 0;
+                if self.boosting == 0 {
+                    self.hull = i_max(0, self.hull - 14);
+                    self.hit_flash = 14; self.shake = 0.6; self.combo = 1;
+                    self.push_sound(SFX_HIT, 160, 75, 0);
+                    self.spawn_explosion(self.p_x, self.p_y, self.p_z + 0.4, 1.8, 0);
+                    if self.hull <= 0 { self.game_over = 1; }
+                }
+            }
+        }
+        for i in 0..MAX_EXP {
+            if self.ex_alive[i] == 0 { continue; }
+            self.ex_life[i] -= 1;
+            if self.ex_life[i] <= 0 { self.ex_alive[i] = 0; }
+        }
+    }
+
+    #[inline(always)]
+    fn shade_sky(&self, dx: f32, dy: f32, dz: f32) -> (f32, f32, f32) {
+        let h = f_clamp(dy * 1.65, 0.0, 1.0);
+        let ih = 1.0 - h;
+        let mut r = 0.012 + ih * ih * 0.42;
+        let mut g = 0.016 + ih * ih * 0.085;
+        let mut b = 0.055 + ih * 0.18;
+        if dy > -0.02 && dy < 0.45 {
+            let sun_dot = f_max(0.0, dx * self.g_sun_x + dy * self.g_sun_y + dz * self.g_sun_z);
+            if sun_dot > 0.968 {
+                let disc = f_smoothstep(0.968, 0.975, sun_dot);
+                let stripe = f_sin(dy * 180.0 + self.g_time * 0.5);
+                let cut = if dy < 0.18 && stripe < -0.22 { 0.0 } else { 1.0 };
+                let s = disc * cut;
+                let grad = f_clamp((dy - 0.02) * 3.8, 0.0, 1.0);
+                r += s * 1.35; g += s * (0.18 + grad * 0.72); b += s * (0.12 + (1.0 - grad) * 0.26);
+            }
+            let halo = f_pow4(sun_dot) * f_pow4(sun_dot);
+            r += halo * 0.36; g += halo * 0.09; b += halo * 0.18;
+        }
+        if dy > 0.20 {
+            let sx = f_sin(dx * 95.0 + 1.3) * f_sin(dz * 87.0 + dy * 112.0);
+            if sx > 0.972 {
+                let st = (sx - 0.972) * 28.0 * (dy - 0.20);
+                r += st * 0.8; g += st * 0.9; b += st * 1.15;
+            }
+        }
+        (r, g, b)
+    }
+
+    fn eval_canyon_normal(&self, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+        let e = 0.025;
+        let d0 = map_canyon_d(x + e, y - e, z - e);
+        let d1 = map_canyon_d(x - e, y - e, z + e);
+        let d2 = map_canyon_d(x - e, y + e, z - e);
+        let d3 = map_canyon_d(x + e, y + e, z + e);
+        let vx = d0 - d1 - d2 + d3;
+        let vy = -d0 - d1 + d2 + d3;
+        let vz = -d0 + d1 - d2 + d3;
+        let inv = 1.0 / f_max(1e-5, f_sqrt(vx * vx + vy * vy + vz * vz));
+        (vx * inv, vy * inv, vz * inv)
+    }
+
+    fn eval_ship_normal(&self, x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+        let e = 0.015;
+        let vx = self.map_ship(x + e, y, z) - self.map_ship(x - e, y, z);
+        let vy = self.map_ship(x, y + e, z) - self.map_ship(x, y - e, z);
+        let vz = self.map_ship(x, y, z + e) - self.map_ship(x, y, z - e);
+        let inv = 1.0 / f_max(1e-5, f_sqrt(vx * vx + vy * vy + vz * vz));
+        (vx * inv, vy * inv, vz * inv)
+    }
+
+    fn soft_shadow(&self, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32) -> f32 {
+        let mut res = 1.0f32;
+        let mut t = 0.25f32;
+        for _ in 0..10 {
+            let d = map_canyon_d(ox + dx * t, oy + dy * t, oz + dz * t);
+            if d < 0.02 { return 0.12; }
+            res = f_min(res, 6.0 * d / t);
+            t += f_clamp(d, 0.30, 2.5);
+            if t > 14.0 { break; }
+        }
+        f_clamp(res, 0.12, 1.0)
+    }
+
+    fn shade_canyon_hit(&self, hx: f32, hy: f32, hz: f32, rdx: f32, rdy: f32, rdz: f32, mat: i32, t_dist: f32, do_shadow: bool) -> (f32, f32, f32) {
+        let (nx, ny, nz) = self.eval_canyon_normal(hx, hy, hz);
+        let ndl = f_max(0.0, nx * self.g_sun_x + ny * self.g_sun_y + nz * self.g_sun_z);
+        let sh = if do_shadow && ndl > 0.01 { self.soft_shadow(hx + nx * 0.06, hy + ny * 0.06, hz + nz * 0.06, self.g_sun_x, self.g_sun_y, self.g_sun_z) } else { 1.0 };
+        let diff = ndl * sh;
+        let hxv = self.g_sun_x - rdx; let hyv = self.g_sun_y - rdy; let hzv = self.g_sun_z - rdz;
+        let hlen = 1.0 / f_max(1e-5, f_sqrt(hxv * hxv + hyv * hyv + hzv * hzv));
+        let spec = f_pow16(f_max(0.0, nx * hxv * hlen + ny * hyv * hlen + nz * hzv * hlen)) * sh;
+        let fres = f_pow4(1.0 - f_clamp(-(nx * rdx + ny * rdy + nz * rdz), 0.0, 1.0));
+
+        let (mut br, mut bg, mut bb) = if mat == 2 {
+            let mut c = (0.055f32, 0.060f32, 0.115f32);
+            if f_abs(f_mod(hz + 14.0, 28.0) - 14.0) < 0.18 { c.0 += 1.35; c.1 += 0.80; c.2 += 0.14; }
+            c
+        } else if mat == 3 {
+            let v = f_smoothstep(0.93, 0.995, f_sin(hy * 3.8 + self.g_time * 2.5));
+            (0.04 + v * 0.10, 0.09 + v * 0.95, 0.17 + v * 1.25)
+        } else {
+            let st = f_sin(hy * 2.4 + hz * 0.14);
+            let vc = f_smoothstep(0.955, 0.996, f_sin(hy * 2.2 + f_sin(hz * 0.2) * 2.0));
+            let va = f_smoothstep(0.960, 0.996, f_sin(hz * 0.35 - hy * 0.8));
+            (0.032 + 0.015 * st + va * 0.95, 0.036 + 0.015 * st + vc * 0.72 + va * 0.35, 0.075 + 0.028 * st + vc * 1.05)
+        };
+        let mut r = br * (0.18 + diff * 1.15) + spec * 0.65 + fres * 0.12;
+        let mut g = bg * (0.20 + diff * 0.90) + spec * 0.38 + fres * 0.18;
+        let mut b = bb * (0.26 + diff * 0.85) + spec * 0.45 + fres * 0.32;
+        let _ = (&mut br, &mut bg, &mut bb);
+
+        for i in 0..self.vis_ex_n {
+            let idx = self.vis_ex[i];
+            let ldx = self.ex_x[idx] - hx; let ldy = self.ex_y[idx] - hy; let ldz = self.ex_z[idx] - hz;
+            let d2 = ldx * ldx + ldy * ldy + ldz * ldz + 0.9;
+            if d2 < 75.0 {
+                let lf = self.ex_life[idx] as f32 / self.ex_max_life[idx] as f32;
+                let fade = 1.0 - d2 / 75.0;
+                let att = ((lf * 10.0) / d2) * fade * fade;
+                if self.ex_kind[idx] != 0 { r += att * 0.18; g += att * 0.85; b += att * 1.05; }
+                else                      { r += att * 1.35; g += att * 0.50; b += att * 0.10; }
+            }
+        }
+        let fog = 1.0 / (1.0 + t_dist * t_dist * 0.00065);
+        let (fr, fg, fb_c) = self.shade_sky(rdx, f_max(0.0, rdy), rdz);
+        (r * fog + fr * (1.0 - fog), g * fog + fg * (1.0 - fog), b * fog + fb_c * (1.0 - fog))
+    }
+
+    fn accumulate_entities(&self, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max_t: f32) -> (f32, f32, f32) {
+        let mut r = 0.0f32; let mut g = 0.0f32; let mut b = 0.0f32;
+        for i in 0..self.vis_gt_n {
+            let idx = self.vis_gt[i];
+            let t = (self.gt_z[idx] - oz) / f_max(0.05, dz);
+            if t > 0.0 && t < max_t {
+                let px = ox + dx * t - self.gt_x[idx]; let py = oy + dy * t - self.gt_y[idx];
+                let ring_d = f_abs(f_sqrt(px * px + py * py) - self.gt_r[idx]);
+                if ring_d < 0.72 {
+                    let fade = 1.0 - ring_d / 0.72;
+                    let glow = (1.0 / (1.0 + ring_d * ring_d * 24.0)) * fade * fade;
+                    let core = if ring_d < 0.16 { 1.6 } else { 0.0 };
+                    let spin = 0.75 + 0.25 * f_sin(self.gt_rot[idx] * 3.0 + px * 2.0);
+                    r += (glow * 0.95 + core) * spin; g += (glow * 0.68 + core * 0.85) * spin; b += (glow * 0.12 + core * 0.20) * spin;
+                }
+            }
+        }
+        for i in 0..self.vis_dr_n {
+            let idx = self.vis_dr[i];
+            let vx = self.dr_x[idx] - ox; let vy = self.dr_y[idx] - oy; let vz = self.dr_z[idx] - oz;
+            let proj = vx * dx + vy * dy + vz * dz;
+            if proj > 0.0 && proj < max_t {
+                let d2 = vx * vx + vy * vy + vz * vz - proj * proj;
+                let rad = if self.dr_kind[idx] == DRONE_TITAN { 1.85 } else { 0.80 };
+                let max_d2 = rad * rad * 2.4;
+                if d2 < max_d2 {
+                    let fade = 1.0 - d2 / max_d2;
+                    let glow = (0.18 / (0.10 + d2)) * fade * fade;
+                    if self.dr_flash[idx] > 0 { r += glow * 2.0; g += glow * 2.0; b += glow * 2.0; }
+                    else if self.dr_kind[idx] == DRONE_TITAN {
+                        let core = if d2 < rad * rad * 0.55 { 1.6 } else { 0.0 };
+                        r += glow * 1.45 + core * 1.15; g += glow * 0.22 + core * 0.22; b += glow * 0.45 + core * 0.42;
+                    } else if self.dr_kind[idx] == DRONE_PRISM {
+                        let core = if d2 < rad * rad * 0.45 { 1.15 } else { 0.0 };
+                        r += glow * 0.65 + core * 0.8; g += glow * 0.18 + core * 0.30; b += glow * 1.35 + core * 1.25;
+                    } else {
+                        let core = if d2 < rad * rad * 0.45 { 1.25 } else { 0.0 };
+                        r += glow * 1.35 + core * 1.35; g += glow * 0.18 + core * 0.30; b += glow * 0.20 + core * 0.22;
+                    }
+                }
+            }
+        }
+        for i in 0..self.vis_bl_n {
+            let idx = self.vis_bl[i];
+            let vx = self.bl_x[idx] - ox; let vy = self.bl_y[idx] - oy; let vz = self.bl_z[idx] - oz;
+            let proj = vx * dx + vy * dy + vz * dz;
+            if proj > 0.0 && proj < max_t {
+                let d2 = vx * vx + vy * vy + vz * vz - proj * proj;
+                if d2 < 0.75 {
+                    let fade = 1.0 - d2 / 0.75;
+                    let glow = (0.06 / (0.03 + d2)) * fade * fade;
+                    r += glow * 0.30; g += glow * 1.25; b += glow * 1.65;
+                }
+            }
+        }
+        for i in 0..self.vis_eb_n {
+            let idx = self.vis_eb[i];
+            let vx = self.eb_x[idx] - ox; let vy = self.eb_y[idx] - oy; let vz = self.eb_z[idx] - oz;
+            let proj = vx * dx + vy * dy + vz * dz;
+            if proj > 0.0 && proj < max_t {
+                let d2 = vx * vx + vy * vy + vz * vz - proj * proj;
+                if d2 < 0.95 {
+                    let fade = 1.0 - d2 / 0.95;
+                    let glow = (0.09 / (0.035 + d2)) * fade * fade;
+                    r += glow * 1.55; g += glow * 0.20; b += glow * 0.65;
+                }
+            }
+        }
+        for i in 0..self.vis_ex_n {
+            let idx = self.vis_ex[i];
+            let vx = self.ex_x[idx] - ox; let vy = self.ex_y[idx] - oy; let vz = self.ex_z[idx] - oz;
+            let proj = vx * dx + vy * dy + vz * dz;
+            if proj > 0.0 && proj < max_t {
+                let d2 = vx * vx + vy * vy + vz * vz - proj * proj;
+                let prog = 1.0 - self.ex_life[idx] as f32 / self.ex_max_life[idx] as f32;
+                let rad = self.ex_r[idx] * (0.25 + prog * 0.85);
+                if d2 < rad * rad {
+                    let fall = 1.0 - d2 / (rad * rad);
+                    let core = fall * fall * (1.0 - prog) * 1.65;
+                    if self.ex_kind[idx] != 0 { r += core * 0.25; g += core * 1.05; b += core * 1.20; }
+                    else                      { r += core * 1.75; g += core * 0.72; b += core * 0.15; }
+                }
+            }
+        }
+        (r, g, b)
+    }
+
+    fn trace_pixel(&self, rdx: f32, rdy: f32, rdz: f32, steps: i32, do_ultra: bool, dither: f32) -> u32 {
+        let mut t_sea = 1000.0f32;
+        if rdy < -0.002 {
+            t_sea = (SEA_Y - self.g_cam_y) / rdy;
+            if t_sea < 0.0 || t_sea > 72.0 { t_sea = 1000.0; }
+        }
+        let svx = self.p_x - self.g_cam_x; let svy = self.p_y - self.g_cam_y; let svz = self.p_z - self.g_cam_z;
+        let s_proj = svx * rdx + svy * rdy + svz * rdz;
+        let s_d2 = svx * svx + svy * svy + svz * svz - s_proj * s_proj;
+        let mut t_ship = 1000.0f32;
+        if s_proj > 0.0 && s_d2 < 3.40 {
+            let mut t = f_max(0.5, s_proj - 1.65);
+            for _ in 0..20 {
+                let d = self.map_ship(self.g_cam_x + rdx * t, self.g_cam_y + rdy * t, self.g_cam_z + rdz * t);
+                if d < 0.015 { t_ship = t; break; }
+                t += d;
+                if t > s_proj + 1.85 { break; }
+            }
+        }
+        let max_march = f_min(68.0, f_min(t_sea, t_ship));
+        let mut t = 0.1 + dither * 0.15;
+        let mut hit_mat = 0; let mut t_hit = 1000.0f32;
+        for _ in 0..steps {
+            let (d, mat) = map_canyon(self.g_cam_x + rdx * t, self.g_cam_y + rdy * t, self.g_cam_z + rdz * t);
+            if d < 0.025 * (1.0 + t * 0.03) { hit_mat = mat; t_hit = t; break; }
+            t += d * 0.92;
+            if t >= max_march { break; }
+        }
+        let max_ent_t = f_min(t_hit, f_min(t_sea, t_ship));
+        let (mut r, mut g, mut b) = if t_ship < t_hit && t_ship < t_sea {
+            let hx = self.g_cam_x + rdx * t_ship; let hy = self.g_cam_y + rdy * t_ship; let hz = self.g_cam_z + rdz * t_ship;
+            let (nx, ny, nz) = self.eval_ship_normal(hx, hy, hz);
+            let diff = f_max(0.0, nx * self.g_sun_x + ny * self.g_sun_y + nz * self.g_sun_z);
+            let fres = f_pow4(1.0 - f_clamp(-(nx * rdx + ny * rdy + nz * rdz), 0.0, 1.0));
+            let mut sr = 0.06 + diff * 0.32 + fres * if self.boosting != 0 { 1.25 } else { 0.18 };
+            let mut sg = 0.08 + diff * 0.35 + fres * if self.boosting != 0 { 0.82 } else { 0.75 };
+            let mut sb = 0.14 + diff * 0.44 + fres * if self.boosting != 0 { 0.20 } else { 1.15 };
+            if f_abs(hx - self.p_x) > 1.05 { sr += 0.15; sg += 0.85; sb += 1.25; }
+            if ny > 0.32 && f_abs(hx - self.p_x) < 0.24 && hz > self.p_z - 0.1 { sr += 0.18; sg += 0.72; sb += 1.10; }
+            if self.hit_flash > 0 { sr += 0.9; sg += 0.15; sb += 0.15; }
+            (sr, sg, sb)
+        } else if t_sea < t_hit {
+            let hx = self.g_cam_x + rdx * t_sea; let hz = self.g_cam_z + rdz * t_sea;
+            let w1 = f_cos(hx * 1.45 + self.g_time * 2.2) * 0.06;
+            let w2 = f_cos(hz * 1.15 - self.g_time * 4.5) * 0.055;
+            let inv = 1.0 / f_sqrt(w1 * w1 + 1.0 + w2 * w2);
+            let nx = -w1 * inv; let ny = inv; let nz = -w2 * inv;
+            let dot_rn = rdx * nx + rdy * ny + rdz * nz;
+            let rx = rdx - 2.0 * dot_rn * nx;
+            let ry = f_abs(rdy - 2.0 * dot_rn * ny);
+            let rz = rdz - 2.0 * dot_rn * nz;
+            let fres = 0.22 + 0.78 * f_pow4(1.0 - f_clamp(-dot_rn, 0.0, 1.0));
+            let (mut rr, mut rg, mut rb) = if do_ultra {
+                let mut rt = 0.22f32; let mut rmat = 0;
+                for _ in 0..16 {
+                    let (d, m) = map_canyon(hx + rx * rt, SEA_Y + 0.05 + ry * rt, hz + rz * rt);
+                    if d < 0.07 { rmat = m; break; }
+                    rt += d * 0.98;
+                    if rt > 42.0 { break; }
+                }
+                if rmat > 0 { self.shade_canyon_hit(hx + rx * rt, SEA_Y + 0.05 + ry * rt, hz + rz * rt, rx, ry, rz, rmat, rt, false) }
+                else { self.shade_sky(rx, ry, rz) }
+            } else { self.shade_sky(rx, ry, rz) };
+            let (er, eg, eb) = self.accumulate_entities(hx, SEA_Y + 0.04, hz, rx, ry, rz, 46.0);
+            rr += er * 0.72; rg += eg * 0.72; rb += eb * 0.72;
+            let gx = f_abs(f_mod(hx - canyon_cx(hz), 1.6) - 0.8);
+            let gz = f_abs(f_mod(hz, 2.2) - 1.1);
+            let grid = if gx > 0.74 || gz > 1.04 { 0.22 } else { 0.0 };
+            let fog = 1.0 / (1.0 + t_sea * t_sea * 0.00065);
+            let (fr, fg, fb_c) = self.shade_sky(rdx, f_max(0.0, rdy), rdz);
+            ((0.02 + rr * fres) * fog + fr * (1.0 - fog),
+             (0.03 + rg * fres + grid * 0.7) * fog + fg * (1.0 - fog),
+             (0.06 + rb * fres + grid * 1.1) * fog + fb_c * (1.0 - fog))
+        } else if hit_mat > 0 {
+            self.shade_canyon_hit(self.g_cam_x + rdx * t_hit, self.g_cam_y + rdy * t_hit, self.g_cam_z + rdz * t_hit, rdx, rdy, rdz, hit_mat, t_hit, do_ultra)
+        } else { self.shade_sky(rdx, rdy, rdz) };
+
+        for side in [-1.0f32, 1.0f32] {
+            let ex = self.p_x + side * 0.30 * self.s_cr; let ey = self.p_y + side * 0.30 * self.s_sr; let ez = self.p_z - 0.92;
+            let vx = ex - self.g_cam_x; let vy = ey - self.g_cam_y; let vz = ez - self.g_cam_z;
+            let proj = vx * rdx + vy * rdy + vz * rdz;
+            if proj > 0.0 && proj < max_ent_t + 0.5 {
+                let d2 = vx * vx + vy * vy + vz * vz - proj * proj;
+                if d2 < 0.26 {
+                    let fade = 1.0 - d2 / 0.26;
+                    let pulse = 0.85 + 0.25 * f_sin(self.g_time * 38.0 + side);
+                    let thr = ((0.032 * pulse) / (0.014 + d2)) * fade * fade;
+                    if self.boosting != 0 { r += thr * 1.45; g += thr * 0.92; b += thr * 0.18; }
+                    else { r += thr * 0.18; g += thr * 0.92; b += thr * 1.45; }
+                }
+            }
+        }
+        let (gr, gg, gb) = self.accumulate_entities(self.g_cam_x, self.g_cam_y, self.g_cam_z, rdx, rdy, rdz, max_ent_t);
+        r += gr; g += gg; b += gb;
+        if self.gate_flash > 0 { let gf = self.gate_flash as f32 * 0.025; r += gf; g += gf * 0.8; b += gf * 0.2; }
+        if self.hit_flash > 0 { r += self.hit_flash as f32 * 0.032; }
+
+        r = f_clamp((r * (2.51 * r + 0.03)) / (r * (2.43 * r + 0.59) + 0.14), 0.0, 1.0);
+        g = f_clamp((g * (2.51 * g + 0.03)) / (g * (2.43 * g + 0.59) + 0.14), 0.0, 1.0);
+        b = f_clamp((b * (2.51 * b + 0.03)) / (b * (2.43 * b + 0.59) + 0.14), 0.0, 1.0);
+        r = r * 0.45 + f_sqrt(r) * 0.55; g = g * 0.45 + f_sqrt(g) * 0.55; b = b * 0.45 + f_sqrt(b) * 0.55;
+        let dth = (dither - 0.5) * (1.5 / 255.0);
+        let ir = f_clamp((r + dth) * 255.0, 0.0, 255.0) as u32;
+        let ig = f_clamp((g + dth) * 255.0, 0.0, 255.0) as u32;
+        let ib = f_clamp((b + dth) * 255.0, 0.0, 255.0) as u32;
+        0xFF000000 | (ib << 16) | (ig << 8) | ir
+    }
+
+    #[inline(always)] fn put_px(x: i32, y: i32, col: u32) {
+        if (x as u32) < FB_W as u32 && (y as u32) < FB_H as u32 { fb()[y as usize * FB_W + x as usize] = col; }
+    }
+    fn fill_rect(x: i32, y: i32, w: i32, h: i32, col: u32) {
+        let x0 = i_max(0, x) as usize; let y0 = i_max(0, y) as usize;
+        let x1 = i_min(FB_W as i32, x + w) as usize; let y1 = i_min(FB_H as i32, y + h) as usize;
+        let f = fb();
+        for py in y0..y1 { f[py * FB_W + x0..py * FB_W + x1].fill(col); }
+    }
+    fn stroke_rect(x: i32, y: i32, w: i32, h: i32, col: u32) {
+        Self::fill_rect(x, y, w, 1, col); Self::fill_rect(x, y + h - 1, w, 1, col);
+        Self::fill_rect(x, y, 1, h, col); Self::fill_rect(x + w - 1, y, 1, h, col);
+    }
+    fn draw_text(x: i32, y: i32, s: &[u8], scale: i32, col: u32) {
+        let mut cx = x;
+        for &ch in s {
+            if ch == 0 { break; }
+            if (32..=126).contains(&ch) {
+                let g = FONT_5X7[(ch - 32) as usize];
+                for r in 0..7i32 {
+                    let row = g[r as usize];
+                    for c in 0..5i32 {
+                        if (row & (16 >> c)) != 0 {
+                            if scale == 1 { Self::put_px(cx + c, y + r, col); }
+                            else { Self::fill_rect(cx + c * scale, y + r * scale, scale, scale, col); }
+                        }
+                    }
+                }
+            }
+            cx += 6 * scale;
+        }
+    }
+    fn draw_int(x: i32, y: i32, mut v: i32, scale: i32, col: u32) {
+        let mut tmp = [0u8; 16]; let mut buf = [0u8; 16];
+        let mut n = 0usize; let mut i = 0usize;
+        if v < 0 { buf[i] = b'-'; i += 1; v = -v; }
+        if v == 0 { buf[i] = b'0'; Self::draw_text(x, y, &buf[..i + 1], scale, col); return; }
+        while v > 0 { tmp[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; }
+        while n > 0 { n -= 1; buf[i] = tmp[n]; i += 1; }
+        Self::draw_text(x, y, &buf[..i], scale, col);
+    }
+
+    fn render_frame(&mut self) {
+        self.frame_count = self.frame_count.wrapping_add(1);
+        self.g_time = self.tick_count as f32 * (1.0 / 60.0);
+        self.g_fov_scale = if self.boosting != 0 { 1.18 } else { 0.94 };
+        let shx = if self.shake > 0.0 { f_sin(self.g_time * 53.0) * self.shake * 0.14 } else { 0.0 };
+        let shy = if self.shake > 0.0 { f_cos(self.g_time * 61.0) * self.shake * 0.14 } else { 0.0 };
+        self.g_cam_x = self.cam_x + shx; self.g_cam_y = self.cam_y + shy; self.g_cam_z = self.cam_z;
+
+        let lx = self.p_x * 0.5 + canyon_cx(self.p_z + 10.0) * 0.5;
+        let ly = self.p_y * 0.45 + 0.15;
+        let lz = self.p_z + 10.0;
+        let fx = lx - self.g_cam_x; let fy = ly - self.g_cam_y; let fz = lz - self.g_cam_z;
+        let fl = 1.0 / f_max(1e-5, f_sqrt(fx * fx + fy * fy + fz * fz));
+        self.c_fwd_x = fx * fl; self.c_fwd_y = fy * fl; self.c_fwd_z = fz * fl;
+        let rl = 1.0 / f_max(1e-5, f_sqrt(self.c_fwd_z * self.c_fwd_z + self.c_fwd_x * self.c_fwd_x));
+        let rtx = self.c_fwd_z * rl; let rtz = -self.c_fwd_x * rl;
+        let cr = f_cos(self.p_roll * 0.25); let sr = f_sin(self.p_roll * 0.25);
+        let ux = self.c_fwd_y * rtz; let uy = self.c_fwd_z * rtx - self.c_fwd_x * rtz; let uz = -self.c_fwd_y * rtx;
+        self.c_rt_x = rtx * cr + ux * sr; self.c_rt_y = uy * sr; self.c_rt_z = rtz * cr + uz * sr;
+        self.c_up_x = ux * cr - rtx * sr; self.c_up_y = uy * cr; self.c_up_z = uz * cr - rtz * sr;
+        self.s_cr = f_cos(self.p_roll); self.s_sr = f_sin(self.p_roll);
+        self.s_cp = f_cos(self.p_pitch); self.s_sp = f_sin(self.p_pitch);
+        self.g_sun_x = 0.14; self.g_sun_y = 0.20; self.g_sun_z = 0.969;
+
+        self.vis_gt_n = 0; for i in 0..MAX_GATES { if self.gt_alive[i] != 0 && self.gt_z[i] > self.g_cam_z && self.gt_z[i] < self.g_cam_z + 75.0 { self.vis_gt[self.vis_gt_n] = i; self.vis_gt_n += 1; } }
+        self.vis_dr_n = 0; for i in 0..MAX_DRONES { if self.dr_alive[i] != 0 && self.dr_z[i] > self.g_cam_z && self.dr_z[i] < self.g_cam_z + 75.0 { self.vis_dr[self.vis_dr_n] = i; self.vis_dr_n += 1; } }
+        self.vis_bl_n = 0; for i in 0..MAX_BOLTS { if self.bl_alive[i] != 0 && self.bl_z[i] > self.g_cam_z && self.bl_z[i] < self.g_cam_z + 70.0 { self.vis_bl[self.vis_bl_n] = i; self.vis_bl_n += 1; } }
+        self.vis_eb_n = 0; for i in 0..MAX_EBOLTS { if self.eb_alive[i] != 0 && self.eb_z[i] > self.g_cam_z && self.eb_z[i] < self.g_cam_z + 70.0 { self.vis_eb[self.vis_eb_n] = i; self.vis_eb_n += 1; } }
+        self.vis_ex_n = 0; for i in 0..MAX_EXP { if self.ex_alive[i] != 0 && self.ex_z[i] > self.g_cam_z - 2.0 && self.ex_z[i] < self.g_cam_z + 75.0 { self.vis_ex[self.vis_ex_n] = i; self.vis_ex_n += 1; } }
+
+        let scale = if self.quality == 1 { 2usize } else { 1usize };
+        let steps = if self.quality == 1 { 20 } else if self.quality == 2 { 28 } else { 42 };
+        let do_ultra = self.quality == 3;
+        let aspect = FB_W as f32 / FB_H as f32;
+        let f = fb();
+        let mut y = 0usize;
+        while y < FB_H {
+            let ny = (1.0 - 2.0 * (y as f32 + 0.5 * scale as f32) / FB_H as f32) * self.g_fov_scale;
+            let mut x = 0usize;
+            while x < FB_W {
+                let nx = (2.0 * (x as f32 + 0.5 * scale as f32) / FB_W as f32 - 1.0) * aspect * self.g_fov_scale;
+                let rdx = self.c_fwd_x + self.c_rt_x * nx + self.c_up_x * ny;
+                let rdy = self.c_fwd_y + self.c_rt_y * nx + self.c_up_y * ny;
+                let rdz = self.c_fwd_z + self.c_rt_z * nx + self.c_up_z * ny;
+                let inv = 1.0 / f_sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
+                let dth = BAYER4[((y & 3) << 2) | (x & 3)];
+                let col = self.trace_pixel(rdx * inv, rdy * inv, rdz * inv, steps, do_ultra, dth);
+                if scale == 1 { f[y * FB_W + x] = col; }
+                else {
+                    let i0 = y * FB_W + x;
+                    f[i0] = col; f[i0 + 1] = col; f[i0 + FB_W] = col; f[i0 + FB_W + 1] = col;
+                }
+                x += scale;
+            }
+            y += scale;
+        }
+
+        // HUD Overlay
+        Self::draw_text(10, 8, b"SCORE", 1, rgba(148, 163, 184, 255));
+        Self::draw_int(10, 18, self.score, 2, rgba(251, 191, 36, 255));
+        if self.combo > 1 {
+            Self::draw_text(108, 18, b"X", 2, rgba(251, 191, 36, 255));
+            Self::draw_int(120, 18, self.combo, 2, 0xFFFFFFFF);
+        }
+        let dist_m = (self.p_z * 2.5) as i32;
+        Self::draw_text(196, 8, b"DIST", 1, rgba(148, 163, 184, 255));
+        Self::draw_int(196, 18, dist_m, 1, rgba(226, 232, 240, 255));
+        Self::draw_text(250, 18, b"M", 1, rgba(148, 163, 184, 255));
+        Self::draw_text(276, 8, b"MACH", 1, rgba(148, 163, 184, 255));
+        Self::draw_int(276, 18, (self.p_spd * 340.0) as i32, 1, if self.boosting != 0 { rgba(251, 191, 36, 255) } else { rgba(56, 189, 248, 255) });
+
+        let qstr: &[u8] = if self.quality == 1 { b"Q:FAST" } else if self.quality == 2 { b"Q:HIGH" } else { b"Q:ULTRA" };
+        let qcol = if self.quality == 3 { rgba(244, 63, 94, 255) } else { rgba(56, 189, 248, 255) };
+        Self::fill_rect(346, 6, 56, 14, rgba(14, 20, 34, 255));
+        Self::stroke_rect(346, 6, 56, 14, qcol);
+        Self::draw_text(353, 10, qstr, 1, qcol);
+        Self::fill_rect(406, 6, 66, 14, rgba(14, 38, 30, 255));
+        Self::stroke_rect(406, 6, 66, 14, rgba(52, 211, 153, 255));
+        Self::draw_text(412, 10, b"RATTLEGIG", 1, rgba(52, 211, 153, 255));
+
+        if self.boss_active_idx >= 0 && self.dr_alive[self.boss_active_idx as usize] != 0 {
+            let bi = self.boss_active_idx as usize;
+            Self::draw_text(184, 34, b"RIFT TITAN CORE", 1, rgba(244, 63, 94, 255));
+            Self::fill_rect(140, 44, 200, 6, rgba(20, 12, 22, 255));
+            let bw = (self.dr_hp[bi] * 198) / i_max(1, self.dr_max_hp[bi]);
+            Self::fill_rect(141, 45, bw, 4, rgba(244, 63, 94, 255));
+            Self::stroke_rect(140, 44, 200, 6, rgba(251, 113, 133, 255));
+        }
+
+        let mx = FB_W as i32 / 2; let my = FB_H as i32 / 2;
+        Self::put_px(mx - 6, my, rgba(103, 232, 249, 255)); Self::put_px(mx - 5, my, rgba(103, 232, 249, 255));
+        Self::put_px(mx + 5, my, rgba(103, 232, 249, 255)); Self::put_px(mx + 6, my, rgba(103, 232, 249, 255));
+        Self::put_px(mx, my - 6, rgba(103, 232, 249, 255)); Self::put_px(mx, my + 6, rgba(103, 232, 249, 255));
+
+        Self::draw_text(10, FB_H as i32 - 22, b"HULL", 1, rgba(148, 163, 184, 255));
+        Self::fill_rect(42, FB_H as i32 - 22, 102, 8, rgba(16, 22, 34, 255));
+        Self::fill_rect(43, FB_H as i32 - 21, (self.hull * 100) / self.max_hull, 6, if self.hull > 35 { rgba(52, 211, 153, 255) } else { rgba(244, 63, 94, 255) });
+        Self::stroke_rect(42, FB_H as i32 - 22, 102, 8, rgba(71, 85, 105, 255));
+        Self::draw_text(162, FB_H as i32 - 22, b"BOOST", 1, rgba(148, 163, 184, 255));
+        Self::fill_rect(198, FB_H as i32 - 22, 102, 8, rgba(16, 22, 34, 255));
+        Self::fill_rect(199, FB_H as i32 - 21, self.overdrive as i32, 6, if self.boosting != 0 { rgba(251, 191, 36, 255) } else { rgba(56, 189, 248, 255) });
+        Self::stroke_rect(198, FB_H as i32 - 22, 102, 8, rgba(71, 85, 105, 255));
+        Self::draw_text(318, FB_H as i32 - 22, b"WASD/SPC/SHFT/Q", 1, rgba(148, 163, 184, 255));
+
+        if self.game_over != 0 {
+            Self::fill_rect(116, 98, 248, 72, rgba(12, 16, 28, 255));
+            Self::stroke_rect(116, 98, 248, 72, rgba(244, 63, 94, 255));
+            Self::draw_text(154, 112, b"HULL BREACHED", 2, rgba(244, 63, 94, 255));
+            Self::draw_text(156, 140, b"SCORE:", 1, rgba(148, 163, 184, 255));
+            Self::draw_int(198, 140, self.score, 1, rgba(251, 191, 36, 255));
+            Self::draw_text(254, 140, b"[R] RETRY", 1, rgba(56, 189, 248, 255));
+        }
+    }
+
+    fn compute_state_hash(&self) -> u32 {
+        let mut h = 0x811c9dc5u32;
+        h = fnv_u32(h, self.tick_count);
+        h = fnv_u32(h, self.score as u32);
+        h = fnv_u32(h, self.combo as u32);
+        h = fnv_u32(h, self.hull as u32);
+        h = fnv_u32(h, self.p_x.to_bits()); h = fnv_u32(h, self.p_y.to_bits()); h = fnv_u32(h, self.p_z.to_bits());
+        for i in 0..MAX_DRONES {
+            if self.dr_alive[i] == 0 { continue; }
+            h = fnv_u32(h, self.dr_hp[i] as u32);
+            h = fnv_u32(h, self.dr_x[i].to_bits()); h = fnv_u32(h, self.dr_z[i].to_bits());
+        }
+        h
+    }
+    fn compute_fb_hash(&self) -> u32 {
+        let mut h = 0x811c9dc5u32; let f = fb(); let mut i = 0usize;
+        while i < FB_PIXELS { h = fnv_u32(h, f[i]); i += 16; }
+        h
+    }
+
+    fn do_init(&mut self, seed: u32) {
+        self.rng_state = if seed != 0 { seed } else { 0x501A415F };
+        self.tick_count = 0; self.frame_count = 0; self.sound_count = 0;
+        self.quality = 2; self.paused = 0; self.game_over = 0;
+        self.score = 0; self.combo = 1; self.combo_timer = 0; self.sector = 1;
+        self.next_boss_dist = 1500; self.hull = 100; self.max_hull = 100;
+        self.overdrive = 60.0; self.boosting = 0; self.fire_cd = 0; self.fire_side = 0;
+        self.hit_flash = 0; self.gate_flash = 0; self.shake = 0.0;
+        self.mouse_down_l = 0; self.mouse_down_r = 0; self.mouse_active = 0;
+        self.p_x = canyon_cx(0.0); self.p_y = -0.2; self.p_z = 0.0;
+        self.p_vx = 0.0; self.p_vy = 0.0; self.p_spd = 0.46; self.p_roll = 0.0; self.p_pitch = 0.0;
+        self.cam_x = self.p_x; self.cam_y = self.p_y + 0.95; self.cam_z = -3.25;
+        self.boss_active_idx = -1;
+        self.gt_alive.fill(0); self.dr_alive.fill(0); self.bl_alive.fill(0); self.eb_alive.fill(0); self.ex_alive.fill(0);
+        self.next_gate_z = 18.0; self.next_drone_z = 24.0;
+        self.spawn_gate_at(16.0); self.spawn_gate_at(38.0);
+        self.spawn_drone_at(22.0, DRONE_SCOUT); self.spawn_drone_at(30.0, DRONE_PRISM);
+        self.last_sim_hash = self.compute_state_hash();
+    }
+
+    fn setup_bench_scene(&mut self) {
+        self.do_init(0xC0DEC0DE);
+        self.p_z = 85.0; self.p_x = canyon_cx(self.p_z); self.p_y = -0.35;
+        self.cam_x = self.p_x; self.cam_y = self.p_y + 0.95; self.cam_z = self.p_z - 3.25;
+        self.gt_alive.fill(0); self.dr_alive.fill(0); self.ex_alive.fill(0);
+        self.spawn_gate_at(self.p_z + 12.0); self.spawn_gate_at(self.p_z + 30.0);
+        self.spawn_drone_at(self.p_z + 19.0, DRONE_TITAN);
+        self.spawn_drone_at(self.p_z + 14.0, DRONE_SCOUT);
+        self.spawn_drone_at(self.p_z + 16.0, DRONE_PRISM);
+        self.spawn_explosion(self.p_x + 2.4, self.p_y + 0.4, self.p_z + 18.0, 2.4, 0);
+        self.spawn_explosion(self.p_x - 2.1, self.p_y + 0.2, self.p_z + 13.0, 1.7, 1);
+        self.next_gate_z = self.p_z + 48.0; self.next_drone_z = self.p_z + 36.0;
+        self.boss_active_idx = 0; self.hull = 100;
+    }
+}
+
+#[unsafe(no_mangle)] pub extern "C" fn init(seed: u32) { game().do_init(seed); }
+#[unsafe(no_mangle)] pub extern "C" fn step(ticks: u32, input_mask: u32) {
+    let g = game(); g.sound_count = 0;
+    if g.paused != 0 && ticks == 0 { return; }
+    let n = if ticks == 0 { 1 } else { ticks };
+    for _ in 0..n { g.sim_step_once(input_mask); }
+    g.last_sim_hash = g.compute_state_hash();
+}
+#[unsafe(no_mangle)] pub extern "C" fn render() { let g = game(); g.render_frame(); g.last_fb_hash = g.compute_fb_hash(); }
+#[unsafe(no_mangle)] pub extern "C" fn set_quality(q: i32) { game().quality = clamp_quality(q); }
+#[unsafe(no_mangle)] pub extern "C" fn on_key_down(k: i32) {
+    let g = game();
+    if k == b'Q' as i32 || k == b'q' as i32 { g.quality = (g.quality % 3) + 1; g.push_sound(SFX_QUAL, 380 + g.quality * 120, 40, 0); }
+    else if k == b'P' as i32 || k == b'p' as i32 { g.paused = if g.paused == 0 { 1 } else { 0 }; }
+    else if k == b'R' as i32 || k == b'r' as i32 { let s = g.rng_state ^ 0x9E3779B9; g.do_init(s); }
+}
+#[unsafe(no_mangle)] pub extern "C" fn on_mouse_move(x: i32, y: i32) {
+    let g = game();
+    if x < 0 || y < 0 || x >= FB_W as i32 || y >= FB_H as i32 { g.mouse_active = 0; return; }
+    if g.mouse_down_l != 0 || g.mouse_down_r != 0 {
+        g.mouse_active = 1;
+        g.mouse_tx = canyon_cx(g.p_z) + (x as f32 / FB_W as f32 - 0.5) * 7.6;
+        g.mouse_ty = 1.6 - (y as f32 / FB_H as f32) * 3.4;
+    }
+}
+#[unsafe(no_mangle)] pub extern "C" fn on_mouse_down(x: i32, y: i32, btn: i32) {
+    let g = game();
+    if btn == 0 { g.mouse_down_l = 1; } if btn == 2 { g.mouse_down_r = 1; }
+    on_mouse_move(x, y);
+}
+#[unsafe(no_mangle)] pub extern "C" fn on_mouse_up(btn: i32) {
+    let g = game();
+    if btn == 0 { g.mouse_down_l = 0; } if btn == 2 { g.mouse_down_r = 0; }
+    if g.mouse_down_l == 0 && g.mouse_down_r == 0 { g.mouse_active = 0; }
+}
+#[unsafe(no_mangle)] pub extern "C" fn fb_ptr() -> u32 { fb().as_ptr() as usize as u32 }
+#[unsafe(no_mangle)] pub extern "C" fn fb_width() -> u32 { FB_W as u32 }
+#[unsafe(no_mangle)] pub extern "C" fn fb_height() -> u32 { FB_H as u32 }
+#[unsafe(no_mangle)] pub extern "C" fn sound_ptr() -> u32 { game().sounds.as_ptr() as usize as u32 }
+#[unsafe(no_mangle)] pub extern "C" fn get_stat(id: i32) -> i32 {
+    let g = game();
+    match id {
+        0 => g.score, 1 => g.combo, 2 => (g.p_z * 2.5) as i32, 3 => g.hull,
+        4 => g.overdrive as i32, 5 => g.sector, 6 => g.game_over, 7 => g.paused,
+        8 => g.quality, 9 => g.sound_count as i32, 10 => g.last_sim_hash as i32, 11 => g.last_fb_hash as i32,
+        12 => if g.boss_active_idx >= 0 && g.dr_alive[g.boss_active_idx as usize] != 0 { g.dr_hp[g.boss_active_idx as usize] } else { 0 },
+        _ => 0,
+    }
+}
+#[unsafe(no_mangle)] pub extern "C" fn run_sim_benchmark(frames: u32) -> u32 {
+    let g = game(); g.setup_bench_scene();
+    for i in 0..frames { g.sound_count = 0; g.sim_step_once(16 | if (i & 32) != 0 { 1 } else { 2 }); }
+    g.last_sim_hash = g.compute_state_hash(); g.last_sim_hash
+}
+#[unsafe(no_mangle)] pub extern "C" fn run_render_benchmark(frames: u32, q: i32) -> u32 {
+    let g = game(); g.setup_bench_scene();
+    g.quality = clamp_quality(q);
+    for _ in 0..frames { g.sound_count = 0; g.sim_step_once(16); g.render_frame(); }
+    g.last_sim_hash = g.compute_state_hash(); g.last_fb_hash = g.compute_fb_hash();
+    g.last_sim_hash ^ g.last_fb_hash
+}
+
+fn main() {}

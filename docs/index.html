@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>SOLARIS RIFT — Rattle Edition (v0.1.0-prev.4)</title>
+<style>
+  :root {
+    --bg: #07060f;
+    --card: #111022;
+    --border: #2a284c;
+    --accent: #34d399;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: radial-gradient(circle at 50% 0%, #24143a 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 12px 28px;
+    gap: 10px;
+  }
+  header, .bar, .panel, .stage { width: 100%; max-width: 960px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  h1 { font-size: 16px; letter-spacing: 0.08em; }
+  .sub { font-size: 11px; color: var(--muted); }
+  nav { display: flex; flex-wrap: wrap; gap: 6px; }
+  nav a, .btn {
+    color: var(--text); text-decoration: none; background: var(--card); border: 1px solid var(--border);
+    padding: 5px 10px; font-size: 11px; border-radius: 4px; cursor: pointer; font-family: inherit;
+    transition: border-color .15s, background .15s;
+  }
+  nav a:hover, .btn:hover { border-color: var(--accent); }
+  nav a.active, .btn.active { border-color: var(--accent); color: var(--accent); background: rgba(255,255,255,.05); }
+  .stage {
+    border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+    box-shadow: 0 24px 64px rgba(0,0,0,.7); background: #07060f;
+  }
+  canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; cursor: crosshair; }
+  .bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px;
+    font-size: 11px; color: var(--muted);
+  }
+  .bar strong { color: var(--text); }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .panel {
+    background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+    padding: 12px 14px; font-size: 12px; line-height: 1.5; overflow-x: auto;
+  }
+  .panel h2 { font-size: 13px; color: var(--accent); margin-bottom: 8px; letter-spacing: 0.05em; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="dot"></span>
+    <div>
+      <h1>SOLARIS RIFT — Rattle Edition (v0.1.0-prev.4)</h1>
+      <div class="sub">100% from-scratch 3D SDF raymarched flight-shooter · CPU WASM · zero libraries · zero assets</div>
+    </div>
+  </div>
+  <nav>
+    <a href="https://rickusinggithub.github.io/CGIG/" class="">CGIG</a>
+    <a href="https://rickusinggithub.github.io/RustGIG/" class="">RustGIG</a>
+    <a href="https://rickusinggithub.github.io/BloodGIG/" class="">BloodGIG</a>
+    <a href="https://rickusinggithub.github.io/RattleGIG/" class="active">RattleGIG</a>
+    <a href="https://github.com/RickUsingGitHub/RattleGIG" target="_blank" rel="noopener">GitHub ↗</a>
+  </nav>
+</header>
+
+<div class="stage">
+  <canvas id="screen" width="480" height="270"></canvas>
+</div>
+
+<div class="bar">
+  <div id="status">Loading <strong>rattlegig.wasm</strong>…</div>
+  <div class="controls">
+    <button class="btn" id="btnQ1">FAST</button>
+    <button class="btn active" id="btnQ2">HIGH</button>
+    <button class="btn" id="btnQ3">ULTRA SWEAT</button>
+    <button class="btn" id="btnMute">SFX: ON</button>
+    <button class="btn" id="btnBench">3D Sweat Bench</button>
+    <button class="btn" id="btnCompare">Compare</button>
+  </div>
+</div>
+
+<div class="panel hidden" id="benchPanel">
+  <h2>Live Browser 3D Raymarch Benchmark</h2>
+  <div id="benchOut">Press "3D Sweat Bench" to benchmark Sim, 3D High (28 steps), and 3D Ultra Sweat (42 steps + soft shadows + sea bounce).</div>
+</div>
+
+<div class="panel" id="comparePanel">
+  <h2>Cross-Language 3D Benchmark &amp; Token Estimate (Node 24)</h2>
+  <div id="compareTable"><table><thead><tr><th>Edition</th><th>Language</th><th class='num'>Lines / SLOC</th><th class='num'>Raw WASM</th><th class='num'>Gzip</th><th class='num'>Sim/tick</th><th class='num'>3D High (28s)</th><th class='num'>3D Ultra Sweat</th><th class='num'>Sim Hash</th><th class='num'>Est. Tokens</th></tr></thead><tbody><tr><td><strong style='color:#38bdf8'>CGIG</strong></td><td>C11 (freestanding)</td><td class='num'>1,488 / 1,258</td><td class='num'>70,315 B</td><td class='num'>21,313 B</td><td class='num'>0.21 µs</td><td class='num'>70.55 ms (14.2 FPS)</td><td class='num'>100.11 ms (10.0 FPS)</td><td class='num'><code>0x031d8f2e</code></td><td class='num'>~33,688</td></tr><tr><td><strong style='color:#fb923c'>RustGIG</strong></td><td>Rust 1.101.0 (no_std)</td><td class='num'>1,219 / 1,137</td><td class='num'>84,097 B</td><td class='num'>23,671 B</td><td class='num'>0.20 µs</td><td class='num'>67.14 ms (14.9 FPS)</td><td class='num'>101.36 ms (9.9 FPS)</td><td class='num'><code>0x031d8f2e</code></td><td class='num'>~22,861</td></tr><tr><td><strong style='color:#fb7185'>BloodGIG</strong></td><td>Blood v0.0.25 (zero unsafe)</td><td class='num'>1,722 / 1,563</td><td class='num'>74,609 B</td><td class='num'>23,040 B</td><td class='num'>0.22 µs</td><td class='num'>73.65 ms (13.6 FPS)</td><td class='num'>115.94 ms (8.6 FPS)</td><td class='num'><code>0x031d8f2e</code></td><td class='num'>~26,291</td></tr><tr><td><strong style='color:#34d399'>RattleGIG</strong></td><td>Rattle + ygg-rattle-wasm</td><td class='num'>1,243 / 1,152</td><td class='num'>38,929 B</td><td class='num'>15,531 B</td><td class='num'>0.22 µs</td><td class='num'>82.21 ms (12.2 FPS)</td><td class='num'>119.61 ms (8.4 FPS)</td><td class='num'><code>0x031d8f2e</code></td><td class='num'>~22,716</td></tr></tbody></table><div style='margin-top:6px;font-size:10px;color:#94a3b8'>Hardware: Node 24.18.0 V8 WASM (CPU-only, single-threaded, 480×270 RGBA8888, median of 5 trials after warmup). Token totals are estimates: measured source bytes ÷ 3.8 + edit/diagnostic churn + estimated planning/turn overhead. All 4 editions produce bit-identical simulation state (<code>0x031d8f2e</code>) and pixel-identical scenes.</div></div>
+</div>
+
+<script>
+const WASM_FILE = "rattlegig.wasm";
+const FB_W = 480, FB_H = 270;
+const canvas = document.getElementById("screen");
+const ctx = canvas.getContext("2d", { alpha: false });
+const statusEl = document.getElementById("status");
+const benchPanel = document.getElementById("benchPanel");
+const benchOut = document.getElementById("benchOut");
+
+let muted = false, audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx && typeof AudioContext !== "undefined") audioCtx = new AudioContext();
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+}
+function playSfx(kind, pitch, vol) {
+  if (muted || !audioCtx || audioCtx.state !== "running") return;
+  const now = audioCtx.currentTime;
+  const gain = audioCtx.createGain();
+  const osc = audioCtx.createOscillator();
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  const v = Math.min(0.20, (vol / 100) * 0.14);
+  const f = Math.max(60, Math.min(2000, pitch));
+  if (kind === 3 || kind === 6) {
+    osc.type = "sawtooth"; osc.frequency.setValueAtTime(f, now); osc.frequency.exponentialRampToValueAtTime(36, now + 0.30);
+    gain.gain.setValueAtTime(v * 1.1, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    osc.start(now); osc.stop(now + 0.33);
+  } else if (kind === 2 || kind === 5) {
+    osc.type = "triangle"; osc.frequency.setValueAtTime(f, now); osc.frequency.exponentialRampToValueAtTime(f * 1.5, now + 0.14);
+    gain.gain.setValueAtTime(v, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.start(now); osc.stop(now + 0.17);
+  } else {
+    osc.type = kind === 4 ? "square" : "triangle";
+    osc.frequency.setValueAtTime(f, now); osc.frequency.exponentialRampToValueAtTime(Math.max(70, f * 0.55), now + 0.08);
+    gain.gain.setValueAtTime(v * 0.7, now); gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.start(now); osc.stop(now + 0.10);
+  }
+}
+
+document.getElementById("btnMute").onclick = (e) => {
+  muted = !muted; e.target.textContent = muted ? "SFX: OFF" : "SFX: ON"; if (!muted) ensureAudio();
+};
+document.getElementById("btnCompare").onclick = () => document.getElementById("comparePanel").classList.toggle("hidden");
+
+async function boot() {
+  const t0 = performance.now();
+  const resp = await fetch(WASM_FILE);
+  const bytes = await resp.arrayBuffer();
+  const mod = await WebAssembly.compile(bytes);
+  const needed = {};
+  for (const imp of WebAssembly.Module.imports(mod)) {
+    if (!needed[imp.module]) needed[imp.module] = new Proxy({}, { get: (_, n) => (n === "abort" || n === "report") ? (() => {}) : (() => 0n) });
+  }
+  const inst = await WebAssembly.instantiate(mod, needed);
+  const e = inst.exports;
+  if (e.__wasm_call_ctors) e.__wasm_call_ctors();
+
+  const useHandle = typeof e.blood_alloc === "function" && typeof e.state_size === "function";
+  let sPtr = 0, fbPtrVal = 0, sndPtrVal = 0;
+  if (useHandle) {
+    sPtr = e.blood_alloc(e.state_size(), 16) >>> 0;
+    fbPtrVal = e.blood_alloc(FB_W * FB_H * 4, 16) >>> 0;
+    sndPtrVal = e.blood_alloc(64 * 4, 16) >>> 0;
+  }
+  const call = (fn, ...a) => useHandle ? e[fn](sPtr, ...a) : e[fn](...a);
+  const callFb = (fn, ...a) => useHandle ? e[fn](sPtr, fbPtrVal, FB_W * FB_H, ...a) : e[fn](...a);
+  const callSnd = (fn, ...a) => useHandle ? e[fn](sPtr, sndPtrVal, 64, ...a) : e[fn](...a);
+  const getFbPtr = () => useHandle ? fbPtrVal : (e.fb_ptr() >>> 0);
+  const getSndPtr = () => useHandle ? sndPtrVal : (e.sound_ptr() >>> 0);
+
+  call("init", (Date.now() ^ 0x501A415F) >>> 0);
+  callFb("render");
+  const loadMs = (performance.now() - t0).toFixed(1);
+  const sizeKb = (bytes.byteLength / 1024).toFixed(1);
+
+  let imgData = new ImageData(new Uint8ClampedArray(e.memory.buffer, getFbPtr(), FB_W * FB_H * 4), FB_W, FB_H);
+  function blit() {
+    if (imgData.data.buffer !== e.memory.buffer) {
+      imgData = new ImageData(new Uint8ClampedArray(e.memory.buffer, getFbPtr(), FB_W * FB_H * 4), FB_W, FB_H);
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+  blit();
+
+  function setQ(q) {
+    call("set_quality", q);
+    [1,2,3].forEach((i) => document.getElementById("btnQ" + i).classList.toggle("active", i === q));
+  }
+  document.getElementById("btnQ1").onclick = () => setQ(1);
+  document.getElementById("btnQ2").onclick = () => setQ(2);
+  document.getElementById("btnQ3").onclick = () => setQ(3);
+
+  const keys = new Set();
+  function mask() {
+    let m = 0;
+    if (keys.has("ArrowLeft") || keys.has("a") || keys.has("A")) m |= 1;
+    if (keys.has("ArrowRight") || keys.has("d") || keys.has("D")) m |= 2;
+    if (keys.has("ArrowUp") || keys.has("w") || keys.has("W")) m |= 4;
+    if (keys.has("ArrowDown") || keys.has("s") || keys.has("S")) m |= 8;
+    if (keys.has(" ")) m |= 16;
+    if (keys.has("Shift")) m |= 32;
+    return m;
+  }
+  window.addEventListener("keydown", (ev) => {
+    ensureAudio();
+    if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"," "].includes(ev.key)) ev.preventDefault();
+    keys.add(ev.key);
+    if (ev.key === "q" || ev.key === "Q") { call("on_key_down", 81); setQ(call("get_stat", 8)); }
+    else if (ev.key === "p" || ev.key === "P") call("on_key_down", 80);
+    else if (ev.key === "r" || ev.key === "R") call("on_key_down", 82);
+  });
+  window.addEventListener("keyup", (ev) => keys.delete(ev.key));
+  const coords = (ev) => {
+    const r = canvas.getBoundingClientRect();
+    return [Math.floor(((ev.clientX - r.left) / r.width) * FB_W), Math.floor(((ev.clientY - r.top) / r.height) * FB_H)];
+  };
+  canvas.addEventListener("mousemove", (ev) => { const [x, y] = coords(ev); call("on_mouse_move", x, y); });
+  canvas.addEventListener("mousedown", (ev) => { ensureAudio(); const [x, y] = coords(ev); call("on_mouse_down", x, y, ev.button); });
+  window.addEventListener("mouseup", (ev) => call("on_mouse_up", ev.button));
+  canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+
+  document.getElementById("btnBench").onclick = () => {
+    benchPanel.classList.remove("hidden");
+    const s0 = performance.now();
+    const sh = (useHandle ? e.run_sim_benchmark(sPtr, 240) : e.run_sim_benchmark(240)) >>> 0;
+    const sMs = performance.now() - s0;
+    const h0 = performance.now();
+    const hh = (useHandle ? e.run_render_benchmark(sPtr, fbPtrVal, FB_W * FB_H, 12, 2) : e.run_render_benchmark(12, 2)) >>> 0;
+    const hMs = (performance.now() - h0) / 12;
+    const u0 = performance.now();
+    const uh = (useHandle ? e.run_render_benchmark(sPtr, fbPtrVal, FB_W * FB_H, 6, 3) : e.run_render_benchmark(6, 3)) >>> 0;
+    const uMs = (performance.now() - u0) / 6;
+    call("init", (Date.now() ^ 0xBEEF) >>> 0); callFb("render"); blit();
+    benchOut.innerHTML =
+      `Sim (240t): <strong>${(sMs * 1000 / 240).toFixed(1)} µs/tick</strong> (<code>0x${sh.toString(16).padStart(8,"0")}</code>) · ` +
+      `3D HIGH (12f, 480×270×28): <strong>${hMs.toFixed(1)} ms/f</strong> (${(1000/hMs).toFixed(1)} FPS, <code>0x${hh.toString(16).padStart(8,"0")}</code>) · ` +
+      `3D ULTRA SWEAT (6f, +soft shadows+sea bounce): <strong>${uMs.toFixed(1)} ms/f</strong> (${(1000/uMs).toFixed(1)} FPS, <code>0x${uh.toString(16).padStart(8,"0")}</code>)`;
+  };
+
+  let last = performance.now(), acc = 0, fpsF = 0, fpsT = last, curFps = 0, curMs = 0;
+  function frame(now) {
+    const dt = Math.min(100, now - last); last = now; acc += dt;
+    while (acc >= 1000 / 60) {
+      callSnd("step", 0, mask());
+      const sc = call("get_stat", 9);
+      if (sc > 0 && !muted) {
+        const v = new Int32Array(e.memory.buffer, getSndPtr(), sc * 4);
+        for (let i = 0; i < sc; i++) playSfx(v[i*4], v[i*4+1], v[i*4+2]);
+      }
+      acc -= 1000 / 60;
+    }
+    const r0 = performance.now(); callFb("render"); blit();
+    curMs = curMs * 0.85 + (performance.now() - r0) * 0.15;
+    fpsF++;
+    if (now - fpsT >= 500) {
+      curFps = Math.round((fpsF * 1000) / (now - fpsT)); fpsF = 0; fpsT = now;
+      statusEl.innerHTML = `<strong>${sizeKb} KB</strong> WASM · loaded ${loadMs} ms · <strong>${curFps} FPS</strong> · render ${curMs.toFixed(1)} ms · ${call("get_stat",2)}m · Score ${call("get_stat",0)}`;
+    }
+    requestAnimationFrame(frame);
+  }
+  statusEl.innerHTML = `Ready · <strong>${sizeKb} KB</strong> WASM · loaded ${loadMs} ms`;
+  requestAnimationFrame(frame);
+}
+boot().catch((err) => { statusEl.innerHTML = `<span style="color:#f43f5e">Error: ${err.message}</span>`; console.error(err); });
+</script>
+</body>
+</html>

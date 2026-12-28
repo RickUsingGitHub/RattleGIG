@@ -1,0 +1,5 @@
+*.mir
+*_raw.wasm
+target/
+*.log
+.DS_Store
